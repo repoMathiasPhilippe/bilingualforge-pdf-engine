@@ -17,7 +17,7 @@ from typing import Any
 import pymupdf
 
 from pdf_engine.documents import Documents
-from pdf_engine.editing import _GRAPHICS, _IMAGES, _TEXT
+from pdf_engine.editing import _GRAPHICS, _IMAGES, _TEXT, own_form_resources
 from pdf_engine.protocol import EncodeOrder, OrderError, StoryOrder, WriteOrder
 from pdf_engine.typed import encode
 
@@ -215,6 +215,9 @@ def apply_redactions(
     with documents.named(None, handle) as document:
         page = _page(document, index)
         try:
+            # Forms inheriting the page's resources keep their images (see
+            # ``editing.own_form_resources``).
+            own_form_resources(document, page)
             return {"result": bool(page.apply_redactions(**constants))}
         except Exception as exc:  # noqa: BLE001 - named for the client
             raise _failed("Caviardage", exc) from exc

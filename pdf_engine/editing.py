@@ -187,8 +187,61 @@ _GRAPHICS = {
 _TEXT = {"remove": "PDF_REDACT_TEXT_REMOVE", "none": "PDF_REDACT_TEXT_NONE"}
 
 
+def _inherited_resources(document: pymupdf.Document, xref: int) -> str | None:
+    """The resources a page object holds or inherits from its page tree."""
+    seen: set[int] = set()
+    while xref and xref not in seen:
+        seen.add(xref)
+        kind, value = document.xref_get_key(xref, "Resources")
+        if kind != "null":
+            return str(value)
+        kind, value = document.xref_get_key(xref, "Parent")
+        if kind != "xref":
+            return None
+        xref = int(str(value).split()[0])
+    return None
+
+
+def own_form_resources(document: pymupdf.Document, page: pymupdf.Page) -> int:
+    """Give each form XObject that INHERITS its resources its own entry.
+
+    A form XObject may omit ``/Resources`` and draw with its page's (PDF 1.1,
+    still read by every viewer). MuPDF's redaction filter rewrites each form
+    against the form's OWN resources: finding none, it drops every image the
+    form draws — « cannot find XObject resource 'I2' » — and the page loses
+    them all. Measured on a 2026 French housing-tax notice: one redaction of
+    one title line took the République française logo and the three contact
+    pictograms with it. Written out explicitly, the same resources draw the
+    same page, pixel for pixel, and survive the redaction.
+
+    Returns:
+        How many forms received their resources.
+    """
+    page_resources = _inherited_resources(document, page.xref)
+    if page_resources is None:
+        return 0
+    written = 0
+    for xref, _name, invoker, _bbox in page.get_xobjects():
+        if document.xref_get_key(xref, "Subtype")[1] != "/Form":
+            continue
+        if document.xref_get_key(xref, "Resources")[0] != "null":
+            continue
+        inherited = page_resources
+        if invoker:
+            kind, value = document.xref_get_key(invoker, "Resources")
+            if kind != "null":
+                inherited = str(value)
+        document.xref_set_key(xref, "Resources", inherited)
+        written += 1
+    return written
+
+
 def redact(documents: Documents, order: RedactOrder) -> dict[str, Any]:
-    """Mark each rectangle for redaction, then apply them all at once."""
+    """Mark each rectangle for redaction, then apply them all at once.
+
+    Forms that inherit their page's resources receive them first
+    (:func:`own_form_resources`): MuPDF would otherwise drop their images.
+    """
     options: dict[str, int] = {}
     for keyword, choice, names in (
         ("images", order.images, _IMAGES),
@@ -200,6 +253,7 @@ def redact(documents: Documents, order: RedactOrder) -> dict[str, Any]:
     with documents.named(None, order.handle) as document:
         page = _page(document, order.page)
         try:
+            own_form_resources(document, page)
             for rect in order.rects:
                 page.add_redact_annot(pymupdf.Rect(*rect))
             page.apply_redactions(**options)
